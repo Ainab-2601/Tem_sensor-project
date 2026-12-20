@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Temperature Monitor</title>
+<style>
+:root{--bg:#f4f6f8;--card:#fff;--text:#1b2430;--muted:#6b7785;--temp:#e8590c;--hum:#1c7ed6;--grid:#e3e7eb;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#10151b;--card:#1a212a;--text:#e8edf2;--muted:#93a0ae;--temp:#ff8a4c;--hum:#5aa9f5;--grid:#2a333e;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px}
+.wrap{max-width:900px;margin:0 auto}
+h1{font-size:1.4rem;margin:0 0 4px}
+.sub{color:var(--muted);font-size:.9rem;margin-bottom:18px}
+.status{display:inline-block;width:10px;height:10px;border-radius:50%;background:#aaa;margin-right:6px}
+.status.ok{background:#2f9e44}.status.bad{background:#e03131}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-bottom:16px}
+.card{background:var(--card);border-radius:14px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.label{color:var(--muted);font-size:.85rem;text-transform:uppercase;letter-spacing:.05em}
+.value{font-size:3rem;font-weight:700;margin-top:6px}
+.temp .value{color:var(--temp)}.hum .value{color:var(--hum)}
+.chart-card h2{font-size:1rem;margin:0 0 10px}
+svg{width:100%;height:auto;display:block}
+.legend{font-size:.85rem;color:var(--muted);margin-top:8px}
+.legend b{display:inline-block;width:12px;height:3px;margin:0 4px 3px 12px}
+.legend b:first-child{margin-left:0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Live Temperature &amp; Humidity</h1>
+  <div class="sub"><span id="dot" class="status"></span><span id="status">Connecting...</span></div>
+
+  <div class="grid">
+    <div class="card temp"><div class="label">Temperature</div><div class="value" id="t">--</div></div>
+    <div class="card hum"><div class="label">Humidity</div><div class="value" id="h">--</div></div>
+  </div>
+
+  <div class="card chart-card">
+    <h2>Last 30 readings</h2>
+    <div id="chart"></div>
+    <div class="legend"><b style="background:var(--temp)"></b>Temperature (°C)<b style="background:var(--hum)"></b>Humidity (%)</div>
+  </div>
+</div>
+
+<script>
+const CHANNEL_ID = "3625299";
+const URL = "https://api.thingspeak.com/channels/" + CHANNEL_ID + "/feeds.json?results=30";
+const REFRESH_MS = 20000;
+
+function line(vals, w, h, pad, color, min, max){
+  const pts = vals.map((v,i)=>{
+    if(v===null) return null;
+    const x = pad + (vals.length>1 ? i*(w-2*pad)/(vals.length-1) : 0);
+    const y = h-pad - (v-min)/(max-min||1)*(h-2*pad);
+    return [x,y];
+  }).filter(Boolean);
+  if(!pts.length) return "";
+  const d = pts.map((p,i)=>(i?"L":"M")+p[0].toFixed(1)+","+p[1].toFixed(1)).join(" ");
+  const dots = pts.length<=30 ? pts.map(p=>`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.5" fill="${color}"/>`).join("") : "";
+  return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/>${dots}`;
+}
+
+function draw(feeds){
+  const w=800,h=300,pad=36;
+  const t = feeds.map(f=>f.field1===null?null:parseFloat(f.field1));
+  const hu = feeds.map(f=>f.field2===null?null:parseFloat(f.field2));
+  const all = t.concat(hu).filter(v=>v!==null&&!isNaN(v));
+  if(!all.length){ document.getElementById("chart").textContent="No data yet."; return; }
+  const min = Math.floor(Math.min(...all)-2), max = Math.ceil(Math.max(...all)+2);
+  let grid="";
+  for(let i=0;i<=4;i++){
+    const y = pad + i*(h-2*pad)/4;
+    const val = (max - i*(max-min)/4).toFixed(0);
+    grid += `<line x1="${pad}" x2="${w-pad+10}" y1="${y}" y2="${y}" stroke="var(--grid)"/><text x="${pad-6}" y="${y+4}" text-anchor="end" font-size="11" fill="var(--muted)">${val}</text>`;
+  }
+  document.getElementById("chart").innerHTML =
+    `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Temperature and humidity over time">${grid}${line(t,w,h,pad,"var(--temp)",min,max)}${line(hu,w,h,pad,"var(--hum)",min,max)}</svg>`;
+}
+
+async function update(){
+  const dot=document.getElementById("dot"), st=document.getElementById("status");
+  try{
+    const r = await fetch(URL, {cache:"no-store"});
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    const data = await r.json();
+    const feeds = data.feeds || [];
+    if(!feeds.length){ st.textContent="Connected, waiting for first reading"; dot.className="status ok"; return; }
+    const last = feeds[feeds.length-1];
+    const temp = parseFloat(last.field1), hum = parseFloat(last.field2);
+    document.getElementById("t").textContent = isNaN(temp)?"--":temp.toFixed(1)+" °C";
+    document.getElementById("h").textContent = isNaN(hum)?"--":hum.toFixed(0)+" %";
+    const when = new Date(last.created_at).toLocaleString();
+    st.textContent = "Last reading: " + when;
+    dot.className="status ok";
+    draw(feeds);
+  }catch(e){
+    st.textContent="Cannot load data (" + e.message + "). Retrying...";
+    dot.className="status bad";
+  }
+}
+update();
+setInterval(update, REFRESH_MS);
+</script>
+</body>
+</html>
