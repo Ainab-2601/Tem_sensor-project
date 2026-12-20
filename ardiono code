@@ -1,0 +1,87 @@
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include "DHT.h"
+
+// WiFi credentials
+const char* ssid = "iPhone";
+const char* password = "tupagal2";
+
+// ThingSpeak
+String apiKey = "2I5OISSTCQJE7VSA";
+const char* server = "http://api.thingspeak.com/update";
+
+// DHT22
+#define DHTPIN 5
+#define DHTTYPE DHT11
+DHT dht(DHTPIN, DHTTYPE);
+
+void connectWiFi() {
+  Serial.print("Connecting to WiFi");
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(ssid, password);
+
+  int tries = 0;
+  while (WiFi.status() != WL_CONNECTED && tries < 40) {
+    delay(500);
+    Serial.print(".");
+    tries++;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\nWiFi Connected!");
+    Serial.print("IP: ");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("\nWiFi FAILED. Check name, password, 2.4 GHz.");
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+  dht.begin();
+  connectWiFi();
+}
+
+void loop() {
+  if (WiFi.status() != WL_CONNECTED) {
+    connectWiFi();
+    delay(5000);
+    return;
+  }
+
+  float temperature = dht.readTemperature();
+  float humidity = dht.readHumidity();
+
+  if (isnan(temperature) || isnan(humidity)) {
+    Serial.println("Sensor reading failed! Check DHT22 wiring.");
+    delay(5000);
+    return;
+  }
+
+  Serial.print("Temperature: ");
+  Serial.println(temperature);
+  Serial.print("Humidity: ");
+  Serial.println(humidity);
+
+  String url = String(server) + "?api_key=" + apiKey +
+               "&field1=" + String(temperature, 2) +
+               "&field2=" + String(humidity, 2);
+
+  HTTPClient http;
+  http.begin(url);
+  int code = http.GET();
+
+  if (code == 200) {
+    String response = http.getString();
+    Serial.print("ThingSpeak entry ID: ");
+    Serial.println(response);  // 0 means the update was rejected
+  } else {
+    Serial.print("HTTP error: ");
+    Serial.println(code);
+  }
+  http.end();
+
+  Serial.println("---------------------");
+  delay(20000);  // free ThingSpeak accounts allow 1 update per 15 seconds
+}
